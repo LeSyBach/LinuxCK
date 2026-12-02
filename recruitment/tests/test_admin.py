@@ -3,6 +3,7 @@ import os
 import sqlite3
 import tempfile
 import time
+from hashlib import sha256
 from contextlib import closing
 from pathlib import Path
 import unittest
@@ -12,7 +13,7 @@ import httpx
 import psycopg
 from fastapi.testclient import TestClient
 
-from recruitment.admin import activity, create_app, overview, sessions, stored_jobs
+from recruitment.admin import ASSETS, activity, create_app, overview, sessions, stored_jobs
 from recruitment.jobs import identity
 from recruitment.server import SCHEMA
 from recruitment.worker import scan_board
@@ -23,15 +24,41 @@ from recruitment.telemetry import Pulse, record
 class AdminTest(unittest.TestCase):
     def test_static_files_and_database_failure(self):
         with TestClient(create_app("unused")) as client:
-            self.assertIn("Giám sát hệ thống", client.get("/").text)
-            self.assertEqual(client.get("/admin.css").status_code, 200)
-            self.assertEqual(client.get("/admin.js").status_code, 200)
+            page = client.get("/")
+            self.assertIn("Giám sát hệ thống", page.text)
+            self.assertEqual(page.headers["Cache-Control"], "no-store")
+            for name in ("admin.css", "admin.js"):
+                contents = (ASSETS / name).read_bytes()
+                url = f"/{name}?v={sha256(contents).hexdigest()[:16]}"
+                self.assertIn(url, page.text)
+                self.assertEqual(client.get(url).content, contents)
             self.assertEqual(client.post("/api/overview").status_code, 405)
             self.assertEqual(client.get("/api/sessions/nonexistent").status_code, 404)
             with patch("recruitment.admin.psycopg.connect", side_effect=psycopg.OperationalError):
                 failed = client.get("/api/overview")
             self.assertEqual(failed.status_code, 503)
             self.assertEqual(failed.headers["Cache-Control"], "no-store")
+
+    @unittest.skipUnless(os.getenv("TEST_POSTGRES_DSN"), "requires disposable PostgreSQL")
+    def test_telegram_overview_counts_historic_jobs_and_deduplicates_recipients(self):
+        with psycopg.connect(os.environ["TEST_POSTGRES_DSN"]) as db:
+            db.execute(SCHEMA)
+            db.execute(TELEGRAM_SCHEMA)
+            db.execute("""INSERT INTO recruitment_jobs (id, dedupe_key, job, group_id, notify_state)
+                          VALUES ('legacy','legacy','{}','backend','sent'),
+                                 ('complete','complete','{}','backend','sent'),
+                                 ('in-progress','in-progress','{}','qa','queued'),
+                                 ('filtered','filtered','{}','other','filtered')""")
+            db.execute("""INSERT INTO telegram_deliveries (job_id, chat_id, state)
+                          VALUES ('complete','1','sent'), ('complete','2','sent'),
+                                 ('in-progress','1','sent'), ('in-progress','2','pending'),
+                                 ('in-progress','3','rejected')""")
+            totals = overview(db)["totals"]
+            self.assertEqual(totals["jobs"], 4)
+            self.assertEqual(totals["telegram_jobs_sent"], 3)
+            self.assertEqual(totals["telegram_sent"], 3)
+            self.assertEqual(totals["telegram_failed"], 1)
+            db.rollback()
 
     @unittest.skipUnless(os.getenv("TEST_POSTGRES_DSN"), "requires disposable PostgreSQL")
     def test_uptime_counts_observed_intervals_and_ignores_downtime(self):
@@ -51,12 +78,18 @@ class AdminTest(unittest.TestCase):
             self.assertFalse(current[1]["services"]["collector"]["online"])
             self.assertIsNone(current[2]["services"]["collector"])
             record(db, first | {"uptime": 90})
+            collector = overview(db)["nodes"][1]["services"]["collector"]
+            self.assertTrue(collector["online"])
+            self.assertEqual(collector["uptime"], 90)
+            self.assertEqual(collector["observed_session_seconds"], 15)
+            self.assertEqual(collector["total_uptime"], 15)
             record(db, Pulse("worker-2", "collector").sample(stage="ready"))
             record(db, Pulse("worker-2", "ai").sample(stage="degraded", mode="api", error="HTTP 429"))
             data = overview(db)
             worker = data["nodes"][1]
             self.assertTrue(worker["services"]["collector"]["online"])
             self.assertEqual(worker["services"]["collector"]["uptime"], 0)
+            self.assertEqual(worker["services"]["collector"]["observed_session_seconds"], 0)
             self.assertEqual(worker["services"]["collector"]["total_uptime"], 15)
             report = sessions(db, "worker-2", 0)
             self.assertEqual(report["total_seconds"], 15)

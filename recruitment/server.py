@@ -5,6 +5,7 @@ import logging
 import os
 import threading
 import time
+from datetime import datetime, timezone
 
 import httpx
 import pika
@@ -38,7 +39,28 @@ CREATE TABLE IF NOT EXISTS recruitment_jobs (
 );
 ALTER TABLE recruitment_jobs ADD COLUMN IF NOT EXISTS ai_dispatched_at TIMESTAMPTZ;
 ALTER TABLE recruitment_jobs ADD COLUMN IF NOT EXISTS ai_worker TEXT;
+ALTER TABLE recruitment_jobs ADD COLUMN IF NOT EXISTS collected_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS recruitment_jobs_history ON recruitment_jobs ((coalesce(collected_at, received_at)) DESC, id DESC);
 """ + RUNTIME_SCHEMA
+
+
+def store_job(db, job):
+    fingerprint = identity(job["company"], job["title"], job["location"])
+    stamp = job.get("collected_at")
+    collected_at = datetime.fromtimestamp(stamp, timezone.utc) if stamp is not None else None
+    inserted = db.execute(
+        """INSERT INTO recruitment_jobs (id, dedupe_key, job, collected_at)
+           VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING""",
+        (job["id"], fingerprint, Jsonb(job), collected_at),
+    ).rowcount
+    if not inserted and collected_at is not None:
+        db.execute(
+            """UPDATE recruitment_jobs SET collected_at=%s
+               WHERE id=(SELECT id FROM recruitment_jobs WHERE id=%s OR dedupe_key=%s
+                         ORDER BY (id=%s) DESC LIMIT 1)
+                 AND %s < coalesce(collected_at, received_at)""",
+            (collected_at, job["id"], fingerprint, job["id"], collected_at),
+        )
 
 
 def consume(dsn, address):
@@ -55,12 +77,8 @@ def consume(dsn, address):
                     except (ValueError, TypeError):
                         channel.basic_reject(method.delivery_tag, requeue=False)
                         continue
-                    fingerprint = identity(job["company"], job["title"], job["location"])
                     with db.transaction():
-                        db.execute(
-                            "INSERT INTO recruitment_jobs (id, dedupe_key, job) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
-                            (job["id"], fingerprint, Jsonb(job)),
-                        )
+                        store_job(db, job)
                     channel.basic_ack(method.delivery_tag)
         except (psycopg.Error, pika.exceptions.AMQPError, OSError) as error:
             LOG.warning("Ingest temporarily unavailable (%s)", type(error).__name__)

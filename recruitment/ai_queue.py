@@ -13,6 +13,7 @@ import psycopg
 
 from distributed.broker import connect, emit
 
+from . import history
 from .ai import LocalClassifier, classifier
 from .jobs import DEAD_QUEUE, GROUPS, validate
 from .telemetry import Pulse, consume_snapshots, declare as declare_monitor
@@ -70,8 +71,10 @@ def exchange(dsn, address):
                 channel = broker.channel()
                 declare(channel)
                 declare_monitor(channel)
+                history.declare(channel)
                 while True:
                     consume_snapshots(db, channel)
+                    history.consume(db, channel)
                     dispatch(db, channel)
                     for _ in range(25):
                         method, _, body = channel.basic_get(RESULTS)

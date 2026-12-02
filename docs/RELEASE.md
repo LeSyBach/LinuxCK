@@ -1,5 +1,26 @@
 # Phát hành thử trên Docker Hub
 
+## Bản tuyển dụng 0.1.0-rc.18
+
+Hai image đã phát hành là `bachcp10/linuxck-jobs-server:0.1.0-rc.18` và `bachcp10/linuxck-jobs-worker:0.1.0-rc.18`. Cập nhật máy 1 trước để nhận gói lịch sử từ worker.
+
+Trên worker đã cài, mở thư mục hiện tại và pull bản mới.
+
+```sh
+cd ~/linuxck-worker
+docker pull bachcp10/linuxck-jobs-worker:0.1.0-rc.18
+```
+
+Đổi image của dịch vụ `worker` sang tag vừa pull trong tệp Compose đang có hiệu lực. Nếu dòng `image` dùng biến `JOBS_WORKER_IMAGE`, đặt biến đó trong `.env`. Nếu máy dùng `compose.ai.yaml` làm tệp ghi đè, sửa dòng `image` bên dưới `worker:` trong tệp đó. Giữ `JOB_WORKER_ID`, thiết lập nguồn quét, kết nối RabbitMQ và volume SQLite của máy. Kiểm tra kết quả rồi áp dụng.
+
+```sh
+docker compose config --images worker
+docker compose up -d --no-deps --no-build worker
+docker compose ps worker
+```
+
+Dòng image trong lệnh kiểm tra phải có `bachcp10/linuxck-jobs-worker:0.1.0-rc.18`. Lịch sử gửi bù bắt đầu với các lượt quét thực hiện sau khi cập nhật. Xem [cách dữ liệu được đồng bộ](../recruitment/README.md#dữ-liệu-giám-sát-qua-rabbitmq).
+
 ## Build và duyệt image
 
 Chạy trên máy của chủ dự án từ thư mục gốc của mã nguồn. Máy 1 dùng image `linuxck-server`. Ba worker dùng chung image `linuxck-worker` và chọn sàn qua `.env`. PostgreSQL, RabbitMQ và Beszel dùng image của các dự án tương ứng.

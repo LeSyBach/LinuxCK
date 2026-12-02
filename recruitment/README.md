@@ -204,16 +204,16 @@ Máy 1 cung cấp trang **Giám sát hệ thống** ở cổng `8080`. Trang ch�
 
 - Máy 1 đo tiến trình backend. Máy 2–4 đo tiến trình thu thập và hiển thị thêm trạng thái AI riêng.
 - Mỗi tiến trình báo khoảng 15 giây một lần. Sau hơn 45 giây không nhận tín hiệu, trang báo **Mất tín hiệu**. Tiến trình chưa báo lần nào được ghi là **Chưa có tín hiệu**.
-- Tổng thời gian được cộng từ các khoảng liên tiếp có tín hiệu trong cùng phiên. Dữ liệu bắt đầu từ lúc bật tính năng giám sát. Dữ liệu được lưu trong PostgreSQL.
+- Máy 1 và worker cũ được tính thời lượng theo các khoảng nhận tín hiệu liên tiếp. Worker đã cập nhật lưu thời lượng phiên thu thập xuống SQLite khoảng 15 giây một lần và tự gửi bù khi kết nối lại. PostgreSQL cộng cả các phiên đã đồng bộ.
 - Worker báo số tin được RabbitMQ xác nhận từ SQLite. PostgreSQL đếm các tin đã phân loại theo máy trả kết quả được chấp nhận.
 
 ### Lịch sử tin đã lưu
 
-Trong mục **Nhật ký công việc**, chọn **Tin đã thu thập** để xem biểu đồ số tin theo ngày và danh sách toàn bộ tin còn trong PostgreSQL, gồm cả tin thu thập trước khi có web. Giờ hiển thị là thời điểm máy 1 nhận tin, theo giờ Việt Nam. Nguồn và máy phân loại lấy từ bản ghi gốc. Dùng **Tin cũ hơn** để xem tiếp. Thời lượng phiên và từng lượt quét được ghi riêng từ khi có tín hiệu giám sát.
+Trong mục **Nhật ký công việc**, chọn **Tin đã thu thập** để xem biểu đồ số tin theo ngày và danh sách toàn bộ tin còn trong PostgreSQL, gồm cả tin thu thập trước khi có web. Bảng hiển thị riêng giờ worker phát hiện và giờ máy 1 nhận tin, theo giờ Việt Nam. Biểu đồ dùng giờ phát hiện nếu có và dùng giờ máy 1 nhận cho dữ liệu cũ. Nguồn và máy phân loại lấy từ bản ghi gốc. Dùng **Tin cũ hơn** để xem tiếp. Thời lượng phiên và từng lượt quét được ghi riêng từ khi có tín hiệu giám sát.
 
 ### Phiên chạy và tổng thời gian
 
-Chọn máy trong mục **Phiên chạy và tổng thời gian** để xem giờ bắt đầu, giờ kết thúc hoặc tín hiệu cuối, cùng thời gian đã ghi nhận của từng phiên. Có 20 phiên mỗi trang. Khi tiến trình khởi động lại, một phiên mới được tạo và tổng thời gian của máy tiếp tục được cộng. Khoảng mất tín hiệu không được cộng. Tổng thời gian giữ số liệu đã có từ trước khi bổ sung bảng phiên. Các phiên đang tồn tại lúc nâng cấp hiển thị nhãn **một phần** vì chỉ có dữ liệu thời lượng theo phiên kể từ khi cập nhật.
+Chọn máy trong mục **Phiên chạy và tổng thời gian** để xem giờ bắt đầu, giờ kết thúc hoặc tín hiệu cuối, cùng thời gian đã ghi nhận của từng phiên. Có 20 phiên mỗi trang. Khi tiến trình khởi động lại, một phiên mới được tạo và tổng thời gian của máy tiếp tục được cộng. Khoảng worker mới tiếp tục chạy khi máy 1 tắt được cộng sau khi đồng bộ. Khoảng thiếu dữ liệu của bản worker cũ chỉ được tính theo tín hiệu đã nhận. Tổng thời gian giữ số liệu đã có từ trước khi bổ sung bảng phiên. Các phiên đang tồn tại lúc nâng cấp hiển thị nhãn **một phần** vì chỉ có dữ liệu thời lượng theo phiên kể từ khi cập nhật.
 
 ### Nhật ký công việc và thống kê
 
@@ -235,7 +235,11 @@ Giữ cửa sổ SSH mở và truy cập [trang quản trị](http://127.0.0.1:1
 
 ### Dữ liệu giám sát qua RabbitMQ
 
-Queue riêng `linuxck.jobs.monitor.v1` nhận các bản tin tạm từ collector và AI. Bản tin gồm `node`, `service`, `session`, `uptime` cùng trạng thái `stage`. Collector bổ sung số nguồn, tên nguồn đang quét, số tin chờ gửi và số tin đã gửi. Tiến trình AI báo chế độ đang chạy. Worker RC.7 đính kèm tối đa 256 lượt đã kết thúc với ID lượt, giờ bắt đầu/kết thúc, nhãn, số tin và lỗi. Máy 1 khử trùng theo ID lượt. Bản tin từ worker cũ vẫn hợp lệ. Máy 1 lưu bản tin mới nhất và lỗi gần nhất theo dịch vụ. Queue thu thập tin và queue phân loại hiện có tiếp tục dùng cùng định dạng.
+Queue riêng `linuxck.jobs.monitor.v1` nhận các bản tin tạm từ collector và AI. Bản tin gồm `node`, `service`, `session`, `uptime` cùng trạng thái `stage`. Collector bổ sung số nguồn, tên nguồn đang quét, số tin chờ gửi và số tin đã gửi. Tiến trình AI báo chế độ đang chạy. Worker cũ có thể đính kèm tối đa 256 lượt và máy 1 vẫn tiếp nhận. Trường `local_history: true` trên heartbeat collector cho biết thời lượng phiên được gửi qua hàng đợi lịch sử.
+
+Hàng đợi bền `linuxck.jobs.history.v1` nhận tối đa 100 bản ghi mỗi gói `{node, records}`. Bản ghi `kind=scan` chứa `event` với ID, giờ bắt đầu và kết thúc, kết quả, lỗi và số liệu quét. Bản ghi `kind=session` có `session`, `started`, `ended` (Unix giây) và `seconds` là thời lượng cộng dồn. Tin tuyển dụng qua hàng đợi hiện có bổ sung `collected_at` tùy chọn (Unix giây).
+
+Worker tiếp tục ghi tin và lượt quét xuống volume SQLite khi máy 1 tắt. Worker xóa các bản ghi chờ gửi sau khi RabbitMQ xác nhận đã nhận gói lưu bền. Máy 1 xác nhận nhận gói sau khi PostgreSQL commit. Gói gửi lại được khử trùng theo ID lượt quét, còn thời lượng và mốc cuối của phiên dùng giá trị lớn nhất đã nhận. Khi dừng đột ngột, thời lượng phiên tính đến lần ghi SQLite gần nhất. Tiến trình AI lấy việc từ RabbitMQ và Telegram gửi từ máy 1 sau khi dịch vụ khôi phục.
 
 ## Build thử trên máy phát triển
 

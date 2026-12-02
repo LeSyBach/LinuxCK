@@ -1,10 +1,11 @@
 """Read-only local web console for recruitment operations."""
+from hashlib import sha256
 from pathlib import Path
 
 import psycopg
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from psycopg.rows import dict_row
 
 from .telemetry import NODES, STALE
@@ -16,8 +17,13 @@ def overview(db):
     with db.cursor(row_factory=dict_row) as cursor:
         stamp = cursor.execute("SELECT now() AS time").fetchone()["time"]
         totals = cursor.execute(
-            """SELECT count(*) AS jobs, count(*) FILTER (WHERE group_id IS NULL) AS waiting
-               FROM recruitment_jobs"""
+            """SELECT count(*) AS jobs, count(*) FILTER (WHERE group_id IS NULL) AS waiting,
+                      count(*) FILTER (
+                          WHERE j.notify_state='sent' OR EXISTS (
+                              SELECT 1 FROM telegram_deliveries d WHERE d.job_id=j.id AND d.state='sent'
+                          )
+                      ) AS telegram_jobs_sent
+               FROM recruitment_jobs j"""
         ).fetchone()
         totals.update(cursor.execute(
             """SELECT count(*) FILTER (WHERE state='sent') AS telegram_sent,
@@ -28,7 +34,11 @@ def overview(db):
             "SELECT ai_worker, count(*) FROM recruitment_jobs WHERE ai_worker IS NOT NULL GROUP BY ai_worker"
         ).fetchall())
         rows = cursor.execute(
-            "SELECT * FROM recruitment_runtime ORDER BY node, service"
+            """SELECT r.*, floor(s.seconds)::bigint AS observed_session_seconds
+               FROM recruitment_recorded_runtime r
+               LEFT JOIN recruitment_sessions s ON s.node=r.node AND s.session=r.session
+                   AND r.service=CASE WHEN r.node='server-1' THEN 'server' ELSE 'collector' END
+               ORDER BY r.node, r.service"""
         ).fetchall()
     entries = {(row["node"], row["service"]): row for row in rows}
     nodes = []
@@ -41,7 +51,8 @@ def overview(db):
                 age = max(0, int((stamp - row["last_seen"]).total_seconds()))
                 services[service] = dict(
                     **row["details"], last_seen=row["last_seen"], online=age <= STALE,
-                    uptime=int(row["uptime"]), total_uptime=int(row["total_uptime"]),
+                    uptime=int(row["uptime"]), total_uptime=int(row["recorded_total"]),
+                    observed_session_seconds=row["observed_session_seconds"],
                 )
             else:
                 services[service] = None
@@ -80,18 +91,21 @@ def sessions(db, node, page):
     service = "server" if node == "server-1" else "collector"
     with db.cursor(row_factory=dict_row) as cursor:
         total = cursor.execute(
-            "SELECT total_uptime FROM recruitment_runtime WHERE node=%s AND service=%s",
-            (node, service),
+            """SELECT coalesce(
+                   (SELECT recorded_total FROM recruitment_recorded_runtime WHERE node=%s AND service=%s),
+                   (SELECT sum(seconds) FROM recruitment_sessions WHERE node=%s AND local_checkpoint)
+               ) AS recorded_total""",
+            (node, service, node),
         ).fetchone()
         rows = cursor.execute(
             """SELECT s.started_at, s.last_seen, floor(s.seconds)::bigint AS seconds, s.partial,
-                      (s.session=r.session AND r.last_seen >= now() - %s * interval '1 second') AS active
+                      coalesce(s.session=r.session AND r.last_seen >= now() - %s * interval '1 second', false) AS active
                FROM recruitment_sessions s
-               JOIN recruitment_runtime r ON r.node=s.node AND r.service=%s
+               LEFT JOIN recruitment_runtime r ON r.node=s.node AND r.service=%s
                WHERE s.node=%s ORDER BY s.started_at DESC, s.session DESC LIMIT %s OFFSET %s""",
             (STALE, service, node, SESSION_PAGE_SIZE + 1, page * SESSION_PAGE_SIZE),
         ).fetchall()
-    return dict(total_seconds=int(total["total_uptime"]) if total else None,
+    return dict(total_seconds=int(total["recorded_total"]) if total["recorded_total"] is not None else None,
                 page=page, has_next=len(rows) > SESSION_PAGE_SIZE, sessions=rows[:SESSION_PAGE_SIZE])
 
 
@@ -99,13 +113,13 @@ def stored_jobs(db, page):
     with db.cursor(row_factory=dict_row) as cursor:
         total = cursor.execute("SELECT count(*) AS total FROM recruitment_jobs").fetchone()["total"]
         rows = cursor.execute(
-            """SELECT received_at, job->>'title' AS title, job->>'company' AS company,
+            """SELECT collected_at, received_at, job->>'title' AS title, job->>'company' AS company,
                       job->>'source' AS source, job->>'url' AS url, ai_worker
-               FROM recruitment_jobs ORDER BY received_at DESC, id DESC LIMIT %s OFFSET %s""",
+               FROM recruitment_jobs ORDER BY coalesce(collected_at, received_at) DESC, id DESC LIMIT %s OFFSET %s""",
             (SESSION_PAGE_SIZE, page * SESSION_PAGE_SIZE),
         ).fetchall()
         daily = cursor.execute(
-            """SELECT (received_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS day, count(*) AS jobs
+            """SELECT (coalesce(collected_at, received_at) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS day, count(*) AS jobs
                FROM recruitment_jobs GROUP BY day ORDER BY day"""
         ).fetchall()
     return dict(total=total, page=page, has_next=(page + 1) * SESSION_PAGE_SIZE < total,
@@ -114,10 +128,14 @@ def stored_jobs(db, page):
 
 def create_app(dsn):
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    homepage = (ASSETS / "index.html").read_text(encoding="utf-8")
+    for name in ("admin.css", "admin.js"):
+        revision = sha256((ASSETS / name).read_bytes()).hexdigest()[:16]
+        homepage = homepage.replace(f'"/{name}"', f'"/{name}?v={revision}"')
 
     @app.get("/", include_in_schema=False)
     def page():
-        return FileResponse(ASSETS / "index.html")
+        return HTMLResponse(homepage, headers={"Cache-Control": "no-store"})
 
     @app.get("/admin.css", include_in_schema=False)
     def styles():

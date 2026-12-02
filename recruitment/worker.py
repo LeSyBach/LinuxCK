@@ -15,8 +15,9 @@ import pika
 
 from distributed.broker import connect, emit
 
+from . import history
 from .jobs import DEAD_QUEUE, QUEUE, eligible, identity, normalize, smart_summary
-from .telemetry import NODES, SCAN_OUTCOMES, Pulse
+from .telemetry import INTERVAL, NODES, SCAN_OUTCOMES, Pulse, activity_event
 
 
 LOG = logging.getLogger(__name__)
@@ -110,9 +111,12 @@ def setup_queue(channel):
     })
 
 
-def flush(db, url):
+def flush(db, url, node):
     pending = db.execute("SELECT id, payload FROM outbox WHERE sent = 0 LIMIT 200").fetchall()
-    if not pending:
+    queued_history = db.execute(
+        "SELECT id, payload FROM history_outbox ORDER BY rowid LIMIT ?", (history.BATCH_SIZE,)
+    ).fetchall() if node in NODES[1:] else []
+    if not pending and not queued_history:
         return 0
     connection = connect(url)
     try:
@@ -123,6 +127,7 @@ def flush(db, url):
             emit(channel, QUEUE, json.loads(payload))
             with db:
                 db.execute("UPDATE outbox SET sent = 1, payload = NULL WHERE id = ?", (id_,))
+        history.publish(db, channel, node, queued_history)
         return len(pending)
     finally:
         if connection.is_open:
@@ -136,6 +141,7 @@ def classify_posting(db, source, item, locations):
         return "unreadable"
     if not eligible(job, locations):
         return "filtered"
+    job["collected_at"] = time.time()
     with db:
         saved = db.execute(
             "INSERT OR IGNORE INTO outbox (id, payload) VALUES (?, ?)",
@@ -144,7 +150,7 @@ def classify_posting(db, source, item, locations):
     return "saved" if saved else "duplicate"
 
 
-def scan_board(client, path, source, locations, interval):
+def scan_board(client, path, source, locations, interval, *, track_history=False):
     started = time.time()
     counts = dict.fromkeys(SCAN_OUTCOMES, 0)
     delay = interval
@@ -170,10 +176,15 @@ def scan_board(client, path, source, locations, interval):
         except (httpx.HTTPError, sqlite3.Error, ValueError, TypeError, KeyError) as error:
             error_note = f"{source[0]}:{source[1]} {type(error).__name__}"
             LOG.warning("%s:%s polling failed (%s)", *source[:2], type(error).__name__)
-    counts["found"] = sum(counts.values())
+        ended = time.time()
+        counts["found"] = sum(counts.values())
+        if track_history:
+            event = activity_event(started, ended, source[2], jobs=counts["saved"], error=error_note)
+            event["scan_counts"] = counts
+            history.save(db, event["id"], {"kind": "scan", "event": event})
     LOG.info("%(provider)s:%(board)s: found=%(found)d duplicate=%(duplicate)d filtered=%(filtered)d saved=%(saved)d unreadable=%(unreadable)d",
              dict(counts, provider=source[0], board=source[1]))
-    return delay, error_note, started, time.time(), counts
+    return delay, error_note, started, ended, counts
 
 
 def main():
@@ -185,6 +196,9 @@ def main():
     boards = list(dict.fromkeys(sources()))
     url = os.environ["MASTER_ADDRESS"]
     pulse = Pulse(os.getenv("JOB_WORKER_ID", ""), "collector")
+    tracked = pulse.node in NODES[1:]
+    started_at = time.time()
+    checkpoint_due = 0.0
     locations = [s.strip() for s in os.getenv("JOB_LOCATIONS", "Vietnam,Việt Nam,Ho Chi Minh,Hanoi,Hà Nội,Da Nang,Đà Nẵng,HCMC").split(",") if s.strip()]
     interval = max(60, int(os.getenv("JOB_POLL_SECONDS", "60")))
     next_poll = dict.fromkeys(boards, 0.0)
@@ -195,37 +209,44 @@ def main():
         db.execute("PRAGMA journal_mode=WAL")
         with db:
             db.execute("CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, payload TEXT, sent INTEGER DEFAULT 0)")
+            db.execute(history.SQLITE_SCHEMA)
         with ThreadPoolExecutor(max_workers=min(4, len(boards))) as executor:
             while True:
                 now = time.monotonic()
                 for source, work in list(active.items()):
                     if work.done():
-                        delay, failure, started, ended, counts = work.result()
-                        pulse.completed(started, source[2], jobs=counts["saved"], error=failure,
-                                        ended=ended, scan_counts=counts)
+                        delay, failure, *_ = work.result()
                         if failure:
                             source_error = failure
                         next_poll[source] = now + delay
                         del active[source]
                 for source, due in next_poll.items():
                     if source not in active and now >= due:
-                        active[source] = executor.submit(scan_board, client, path, source, locations, interval)
+                        active[source] = executor.submit(
+                            scan_board, client, path, source, locations, interval, track_history=tracked,
+                        )
+                if tracked and now >= checkpoint_due:
+                    checkpoint_due = now + INTERVAL
+                    history.save(db, pulse.session, dict(
+                        kind="session", session=pulse.session, started=started_at,
+                        ended=max(started_at, time.time()), seconds=max(0, int(now - pulse.started)),
+                    ))
                 if now >= flush_at:
                     flush_at = now + 1
                     try:
-                        count = flush(db, url)
+                        count = flush(db, url, pulse.node)
                         if count:
                             LOG.info("RabbitMQ confirmed %d jobs", count)
                     except (pika.exceptions.AMQPError, OSError) as error:
                         LOG.warning("RabbitMQ unavailable (%s); SQLite outbox retained", type(error).__name__)
                         flush_at = time.monotonic() + 3
-                if pulse.node in NODES and now >= pulse.due:
+                if tracked and now >= pulse.due:
                     pending, sent = db.execute(
                         "SELECT count(*) FILTER (WHERE sent=0), count(*) FILTER (WHERE sent=1) FROM outbox"
                     ).fetchone()
                     scanning = [source[2] for source, work in active.items() if work.running()]
                     pulse.publish(url, stage="scanning" if scanning else "ready", pending=pending, sent=sent,
-                                  source_count=len(boards), scanning=scanning, error=source_error)
+                                  source_count=len(boards), scanning=scanning, error=source_error, local_history=True)
                     source_error = None
                 time.sleep(0.25)
 
