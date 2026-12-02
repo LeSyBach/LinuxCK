@@ -18,13 +18,13 @@
   <dl class="totals" id="totals">
     <div><dt>Tin đã lưu</dt><dd id="jobs">—</dd></div>
     <div><dt>Tin chờ phân loại</dt><dd id="waiting">—</dd></div>
-    <div><dt>Telegram đã gửi</dt><dd id="telegram_sent">—</dd></div>
+    <div><dt>Tin đã gửi qua Telegram</dt><dd id="telegram_jobs_sent">—</dd></div>
     <div><dt>Telegram cần kiểm tra</dt><dd id="telegram_failed">—</dd></div>
   </dl>
   <section aria-labelledby="nodes-heading">
     <div class="section-title"><h2 id="nodes-heading">Cụm 4 máy</h2><span id="online-count">Đang nhận tín hiệu</span></div>
     <div id="nodes" class="nodes" aria-busy="true"></div>
-    <p class="hint">Thời gian tính theo tiến trình chính trên mỗi máy. Tổng đã ghi nhận được cộng từ khi bật giám sát và dựa trên tín hiệu máy 1 nhận được.</p>
+    <p class="hint">Thời lượng tính theo tiến trình chính. Các worker đã cập nhật tự đồng bộ thời gian đã lưu sau khi kết nối lại.</p>
   </section>
   <section class="incidents" aria-labelledby="sessions-heading">
     <h2 id="sessions-heading">Phiên chạy và tổng thời gian</h2>
@@ -71,13 +71,13 @@
     </div>
     </div>
     <div id="stored-panel" hidden>
-    <h3 class="history-heading">Số tin hệ thống nhận theo ngày</h3>
-    <p class="hint">Thống kê toàn cụm theo giờ máy 1 nhận tin, gồm cả dữ liệu trước khi mở giám sát. Biểu đồ tính toàn thời gian theo giờ Việt Nam.</p>
+    <h3 class="history-heading">Số tin theo ngày phát hiện</h3>
+    <p class="hint">Biểu đồ dùng giờ Việt Nam. Tin cũ thiếu giờ phát hiện được tính theo giờ máy 1 nhận.</p>
     <ul class="history-chart" id="stored-jobs-chart" aria-label="Số tin theo ngày"></ul>
     <p id="stored-jobs-note" class="hint" role="status">Đang tải lịch sử tin…</p>
     <div class="history-table">
       <table aria-label="Các tin tuyển dụng đã lưu">
-        <thead><tr><th scope="col">Tin tuyển dụng</th><th scope="col">Máy 1 nhận lúc</th><th scope="col">Nguồn</th><th scope="col">Máy phân loại</th></tr></thead>
+        <thead><tr><th scope="col">Tin tuyển dụng</th><th scope="col">Worker phát hiện lúc</th><th scope="col">Máy 1 nhận lúc</th><th scope="col">Nguồn</th><th scope="col">Máy phân loại</th></tr></thead>
         <tbody id="stored-jobs-rows"></tbody>
       </table>
     </div>

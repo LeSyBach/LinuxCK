@@ -3,6 +3,7 @@
 import hashlib
 import html
 import re
+import time
 import unicodedata
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
@@ -126,4 +127,8 @@ def validate(job):
     parsed = urlsplit(job["url"])
     if parsed.scheme != "https" or not parsed.hostname:
         raise ValueError("Invalid job link")
-    return {field: job[field] for field in limits}
+    clean_job = {field: job[field] for field in limits}
+    collected_at = job.get("collected_at")
+    if type(collected_at) in (int, float) and 0 < collected_at <= time.time() + 60:
+        clean_job["collected_at"] = collected_at
+    return clean_job

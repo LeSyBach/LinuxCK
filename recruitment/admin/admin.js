@@ -51,7 +51,7 @@ function renderNode(node) {
   set("primary", activity);
   set("ai", serviceText(ai) + (ai?.mode ? " · " + (ai.mode === "api" ? "API" : "Local") : ""));
   set("classified", number.format(node.classified));
-  set("uptime", duration(primary?.online ? primary.uptime : null));
+  set("uptime", duration(primary?.online ? primary.observed_session_seconds : null));
   set("total", duration(primary?.total_uptime));
   set("last", primary ? "Tín hiệu gần nhất " + timestamp.format(new Date(primary.last_seen)) : "Đang chờ tín hiệu từ " + labels[node.id]);
   return fragment;
@@ -59,7 +59,8 @@ function renderNode(node) {
 
 function render(data) {
   for (const [key, count] of Object.entries(data.totals)) {
-    document.getElementById(key).textContent = number.format(count);
+    const meter = document.getElementById(key);
+    if (meter) meter.textContent = number.format(count);
   }
   nodes.replaceChildren(...data.nodes.map(renderNode));
   nodes.setAttribute("aria-busy", "false");
@@ -314,6 +315,7 @@ async function loadStoredJobs(page) {
       opening.append(title);
       if (job.company) opening.append(document.createElement("br"), job.company);
       for (const [label, text] of [
+        ["Worker phát hiện lúc", job.collected_at ? timestamp.format(new Date(job.collected_at)) : "—"],
         ["Máy 1 nhận lúc", timestamp.format(new Date(job.received_at))],
         ["Nguồn", job.source || "Chưa có dữ liệu"],
         ["Máy phân loại", labels[job.ai_worker] || job.ai_worker || "Chưa có dữ liệu"],

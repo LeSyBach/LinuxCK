@@ -233,3 +233,28 @@ Mã ứng dụng chung ở `distributed/`, cấu hình Compose ở `deploy/`. H�
 - RC.13 bổ sung `scan_counts` tùy chọn trong sự kiện collector, gồm `found`, `duplicate`, `filtered`, `saved`, `unreadable`. Server kiểm tra tổng và lưu JSONB trong PostgreSQL. Worker cũ vẫn được nhận như trước. Cột `jobs` giữ số lưu mới vào SQLite. Lượt lỗi hiển thị phần đã xét.
 - Kiểm thử 14/14 với PostgreSQL 16 và hai nguồn HTTP mô phỏng. Máy 1 dùng server RC.13, cấu hình trước nâng cấp ở `compose.ai.yaml.before-scan-counts-1796188144`. Collector worker 2 dùng RC.13, bản quay về là `compose.yaml.before-scan-counts-1796188255`. API thật xác nhận ShopBack có 63 tin đã xét, gồm 62 ngoài bộ lọc, 1 trùng, 0 lưu mới và 0 lỗi đọc.
 - Worker 3 mất kết nối trong lúc chuyển image. Worker 4 offline. Khi hai VM online, nạp `linuxck-jobs-worker:0.1.0-rc.13` và cập nhật riêng dịch vụ `worker` để gửi số liệu chi tiết.
+
+### Cloudflare Tunnel cho trang giám sát
+
+- `https://monitor.lesybach.id.vn` đi qua Tunnel `linuxck-monitor` tới `http://127.0.0.1:8080` trên máy 1. Đã kiểm tra trạng thái Healthy trên Cloudflare, trang HTTPS và `/api/overview` đều trả HTTP 200. Trang vẫn chạy trên VM nên cần máy 1 online.
+- Connector `cloudflared` 2026.11.2 cài bằng gói Debian từ kho Cloudflare dành cho Ubuntu 22.04. `cloudflared-linuxck.service` đang chạy và được bật tự khởi động. Token được nạp từ tệp riêng qua systemd.
+- Theo xác nhận của chủ dự án, route HTTPS hiện công khai trong giai đoạn thử. Khi có danh sách email thành viên, tạo Cloudflare Access cho toàn bộ hostname, bật Protect with Access ở route và kiểm tra người chưa đăng nhập không gọi được API.
+
+### Tổng số tin đã gửi Telegram
+
+- RC.14 đếm tin riêng biệt từ trạng thái `recruitment_jobs.notify_state` và kết quả `telegram_deliveries.state`. Dashboard hiển thị tổng tin đã gửi và số lượt thành công có ghi người nhận. Dữ liệu đã gửi trước khi ghi theo từng người vẫn được tính từ trạng thái trong PostgreSQL.
+- Kiểm thử PostgreSQL 16 đạt 15/15, gồm tin gửi trước khi có bảng lượt gửi và tin gửi cho nhiều người. Máy 1 đã chạy RC.14, API xác nhận 82 tin lưu, 56 tin đã gửi, 14 lượt có ghi người nhận và 0 lượt cần kiểm tra. Bản Compose quay về là `compose.ai.yaml.before-telegram-totals-1796191933`.
+- RC.15 bỏ dòng đếm lượt theo người nhận khỏi ô tổng quan. API giữ các trường thống kê tương thích. Máy 1 đã chạy RC.15, 15/15 bài kiểm thử đạt và trang trả 4 ô tổng quan, trong đó ô Telegram hiện 56 tin. Bản Compose quay về là `compose.ai.yaml.before-telegram-ui-1796192606`.
+- RC.16 khôi phục mục Cụm 4 máy trên `admin.lesybach.id.vn`. Cloudflare phục vụ JavaScript cũ khiến trang dừng trước khi hiển thị danh sách máy. HTML dùng `Cache-Control: no-store` và URL CSS/JS mang phiên bản theo nội dung tệp. `recruitment/admin.py` và `recruitment/tests/test_admin.py` chứa thay đổi. Chạy `python -m unittest discover -s recruitment/tests` trong image server với PostgreSQL 16 riêng, đạt 15/15. Trình duyệt hiển thị đủ Máy 1–4, 2/4 máy phát tín hiệu lúc xác minh. Bản Compose quay về là `compose.ai.yaml.before-assets-cache-1796192837`.
+
+### Đồng nhất thời lượng phiên và tổng thời gian
+
+- RC.17 bổ sung `observed_session_seconds` cho API tổng quan từ phiên đã lưu trong PostgreSQL. Thẻ máy dùng thời lượng này cho phiên hiện tại để cùng cách tính với tổng thời gian dựa trên tín hiệu. Thay đổi nằm trong `recruitment/admin.py` và hai tệp giao diện `recruitment/admin/admin.js`, `recruitment/admin/index.html`.
+- `python -m unittest discover -v -s /tests` với PostgreSQL 16 cô lập đạt 15/15, gồm kiểm tra phiên kết nối lại sau khi mất tín hiệu trong `recruitment/tests/test_admin.py`. Máy 1 chạy RC.17. API qua tên miền xác nhận phiên hiện tại, tổng và lịch sử phiên Máy 3 đều là 3.835 giây tại thời điểm đối chiếu. Bản Compose quay về là `compose.ai.yaml.before-session-duration-1796201866`.
+
+### Lưu lịch sử khi máy 1 tắt
+
+- RC.18 bổ sung `recruitment/history.py`, bảng SQLite `history_outbox`, hàng đợi bền `linuxck.jobs.history.v1`, giờ `collected_at` của tin và thời lượng phiên theo checkpoint. Server chống trùng theo ID lượt quét và dùng thời lượng cao nhất của mỗi phiên. Dashboard dùng giờ phát hiện cho biểu đồ và hiển thị riêng giờ máy 1 nhận. Worker cũ tiếp tục báo theo giao thức cũ.
+- Chạy `python -m unittest discover -v -s /tests` với PostgreSQL 16 và RabbitMQ 3.13 cô lập, đạt 16/16. Bài kiểm thử `recruitment/tests/test_history.py` xác nhận 262 lượt từ SQLite sau khi mở lại, lượt cũ hơn 7 ngày, không cộng trùng và phân biệt giờ phát hiện với giờ nhận. `node --check recruitment/admin/admin.js` đạt.
+- Máy 1 và bộ thu thập Máy 3 chạy RC.18. Dashboard đã nhận 5 lượt quét có thống kê chi tiết và phiên SQLite của Máy 3. Máy 2, 4 offline lúc kiểm tra. Bản Compose quay về lần lượt là `compose.ai.yaml.before-offline-history-1796202726` và `compose.ai.yaml.before-offline-history-1796202880`. Cập nhật worker sau server, khi quay về thực hiện theo thứ tự ngược lại.
+- Phát hành từ cây mã nguồn dựa trên commit `4f5e1c3` cùng các thay đổi RC.14–RC.18 đang có. Đã pull lại hai tag trên Docker Hub và đối chiếu digest server `sha256:d4c2c35775d0956504c61e4050be965f094240f600f8412fc5939fb9c572ea05`, worker `sha256:bf3e0a99a872bb401140f3b8c63b844270b510e178d16076abdaa8c6f45efeb7`. Lệnh cập nhật ở [hướng dẫn phát hành](RELEASE.md#bản-tuyển-dụng-010-rc18).

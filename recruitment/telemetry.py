@@ -42,19 +42,31 @@ CREATE TABLE IF NOT EXISTS recruitment_sessions (
     partial BOOLEAN NOT NULL DEFAULT false,
     PRIMARY KEY (node, session)
 );
+ALTER TABLE recruitment_sessions ADD COLUMN IF NOT EXISTS local_checkpoint BOOLEAN NOT NULL DEFAULT false;
+
+CREATE OR REPLACE VIEW recruitment_recorded_runtime AS
+    SELECT r.*, r.total_uptime + coalesce(h.seconds, 0) AS recorded_total
+    FROM recruitment_runtime r
+    LEFT JOIN (
+        SELECT node, sum(seconds) AS seconds
+        FROM recruitment_sessions WHERE local_checkpoint GROUP BY node
+    ) h ON h.node=r.node AND r.service=CASE WHEN r.node='server-1' THEN 'server' ELSE 'collector' END;
+
 CREATE INDEX IF NOT EXISTS recruitment_sessions_by_node
     ON recruitment_sessions (node, started_at DESC, session DESC);
 
 INSERT INTO recruitment_sessions (node, session, started_at, last_seen, partial)
     SELECT node, session, started_at, last_seen, true FROM recruitment_runtime
     WHERE service = CASE WHEN node='server-1' THEN 'server' ELSE 'collector' END
+      AND NOT (details @> '{"local_history": true}')
     ON CONFLICT DO NOTHING;
 
 CREATE OR REPLACE FUNCTION recruitment_save_session() RETURNS trigger AS $body$
 DECLARE
     elapsed DOUBLE PRECISION := 0;
 BEGIN
-    IF NEW.service <> (CASE WHEN NEW.node='server-1' THEN 'server' ELSE 'collector' END) THEN
+    IF NEW.service <> (CASE WHEN NEW.node='server-1' THEN 'server' ELSE 'collector' END)
+        OR NEW.details @> '{"local_history": true}' THEN
         RETURN NEW;
     END IF;
     IF TG_OP = 'UPDATE' AND OLD.session = NEW.session THEN
@@ -159,11 +171,12 @@ def validated_scan_counts(values, saved):
     return Jsonb({key: values[key] for key in keys})
 
 
-def record_activity(db, node, service, events):
+def record_activity(db, node, service, events, *, allow_backfill=False):
     if service not in ("collector", "ai", "server") or not isinstance(events, list):
         return
     rows = []
     now = time.time()
+    oldest = 0 if allow_backfill else now - 7 * 86400
     for event in events[:256]:
         if not isinstance(event, dict):
             continue
@@ -172,7 +185,7 @@ def record_activity(db, node, service, events):
             continue
         if type(start) not in (int, float) or type(end) not in (int, float):
             continue
-        if not now - 7 * 86400 <= start <= end <= now + 60:
+        if not oldest <= start <= end <= now + 60:
             continue
         if not isinstance(label, str) or not 1 <= len(label) <= 180 or not label.isprintable():
             continue
@@ -195,13 +208,20 @@ def record_activity(db, node, service, events):
             )
 
 
+def valid_session(session, uptime):
+    return (isinstance(session, str) and re.fullmatch(r"[0-9a-f]{32}", session)
+            and type(uptime) is int and 0 <= uptime < 10**9)
+
+
 def record(db, raw):
     node, service, session, uptime = (raw[key] for key in ("node", "service", "session", "uptime"))
     if node not in NODES or service not in (("server", "ai") if node == "server-1" else ("collector", "ai")):
         raise ValueError("Unknown monitor service")
-    if not isinstance(session, str) or not re.fullmatch(r"[0-9a-f]{32}", session) or type(uptime) is not int or not 0 <= uptime < 10**9:
+    if not valid_session(session, uptime):
         raise ValueError("Invalid monitor session")
     details = {}
+    if service == "collector" and raw.get("local_history") is True:
+        details["local_history"] = True
     for key, permitted in (("stage", STAGES), ("mode", ("local", "api"))):
         if raw.get(key) in permitted:
             details[key] = raw[key]
@@ -226,6 +246,7 @@ def record(db, raw):
                session=excluded.session, started_at=excluded.started_at,
                last_seen=excluded.last_seen, uptime=excluded.uptime, details=excluded.details,
                total_uptime=r.total_uptime + CASE WHEN r.session=excluded.session
+                     AND NOT (excluded.details @> '{"local_history": true}')
                      AND excluded.last_seen - r.last_seen <= interval '45 seconds'
                    THEN GREATEST(0, LEAST(excluded.uptime - r.uptime,
                         extract(epoch FROM excluded.last_seen - r.last_seen))) ELSE 0 END,
