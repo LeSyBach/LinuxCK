@@ -1,0 +1,44 @@
+name: linuxck-jobs-worker
+services:
+  worker:
+    image: ${JOBS_WORKER_IMAGE:-linuxck-jobs-worker:local}
+    environment:
+      MASTER_ADDRESS: ${JOB_MASTER_ADDRESS:?set JOB_MASTER_ADDRESS}
+      JOB_WORKER_ID: ${JOB_WORKER_ID:?set JOB_WORKER_ID}
+      JOB_SOURCES: ${JOB_SOURCES:?set JOB_SOURCES}
+      JOB_POLL_SECONDS: ${JOB_POLL_SECONDS:-60}
+      JOB_LOCATIONS: ${JOB_LOCATIONS:-Vietnam,Việt Nam,Ho Chi Minh,Hanoi,Hà Nội,Da Nang,Đà Nẵng,HCMC}
+    volumes:
+      - outbox-data:/data
+    restart: unless-stopped
+  ai-worker:
+    image: ${JOBS_WORKER_IMAGE:-linuxck-jobs-worker:local}
+    command: [python, -m, recruitment.ai_queue]
+    environment:
+      MASTER_ADDRESS: ${JOB_MASTER_ADDRESS:?set JOB_MASTER_ADDRESS}
+      JOB_WORKER_ID: ${JOB_WORKER_ID:-}
+      AI_MODE: ${AI_MODE:-local}
+      AI_API_BASE_URL: ${AI_API_BASE_URL:-https://openrouter.ai/api/v1}
+      AI_API_MODEL: ${AI_API_MODEL:-openai/gpt-4.1-nano}
+      AI_API_PROTOCOL: ${AI_API_PROTOCOL:-chat}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_LOCAL_URL: ${AI_LOCAL_URL:-http://ollama:11434}
+      AI_LOCAL_MODEL: ${AI_LOCAL_MODEL:-qwen3-embedding:0.6b}
+    restart: unless-stopped
+  ollama:
+    image: ollama/ollama:latest
+    profiles: [local]
+    healthcheck:
+      test: [CMD, ollama, list]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+    environment:
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+    volumes:
+      - ollama-data:/root/.ollama
+    restart: unless-stopped
+volumes:
+  outbox-data:
+  ollama-data:

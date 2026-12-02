@@ -1,0 +1,35 @@
+services:
+  worker:
+    image: "@IMAGE@"
+    environment:
+      JOB_WORKER_ID: ${WORKER_ID:?missing WORKER_ID}
+  ai-worker: !override
+    image: "@IMAGE@"
+    command: [python, -m, recruitment.ai_queue]
+    environment:
+      MASTER_ADDRESS: ${MASTER_ADDRESS:?missing MASTER_ADDRESS}
+      JOB_WORKER_ID: ${WORKER_ID:?missing WORKER_ID}
+      AI_MODE: ${AI_MODE:-local}
+      AI_API_BASE_URL: ${AI_API_BASE_URL:-https://openrouter.ai/api/v1}
+      AI_API_MODEL: ${AI_API_MODEL:-openai/gpt-4.1-nano}
+      AI_API_PROTOCOL: ${AI_API_PROTOCOL:-chat}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_LOCAL_URL: ${AI_LOCAL_URL:-http://ollama:11434}
+      AI_LOCAL_MODEL: ${AI_LOCAL_MODEL:-qwen3-embedding:0.6b}
+    restart: unless-stopped
+  ollama:
+    image: ollama/ollama:latest
+    profiles: [local]
+    healthcheck:
+      test: [CMD, ollama, list]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+    environment:
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+    volumes:
+      - ollama-data:/root/.ollama
+    restart: unless-stopped
+volumes:
+  ollama-data:

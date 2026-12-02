@@ -1,0 +1,71 @@
+name: linuxck-jobs-server
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: linuxck
+      POSTGRES_DB: recruitment
+      POSTGRES_PASSWORD: ${JOB_DB_PASSWORD:?set JOB_DB_PASSWORD}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -U, linuxck, -d, recruitment]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+  rabbitmq:
+    image: rabbitmq:3.13-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: linuxck
+      RABBITMQ_DEFAULT_PASS: ${JOB_RABBIT_PASSWORD:?set JOB_RABBIT_PASSWORD}
+      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: "+S 2:2"
+    ports:
+      - "${JOB_MASTER_BIND:-127.0.0.1}:${JOB_AMQP_PORT:-5673}:5672"
+    volumes:
+      - rabbit-data:/var/lib/rabbitmq
+    healthcheck:
+      test: [CMD, rabbitmq-diagnostics, -q, ping]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+  server:
+    image: ${JOBS_SERVER_IMAGE:-linuxck-jobs-server:local}
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      POSTGRES_DSN: postgresql://linuxck:${JOB_DB_PASSWORD:?set JOB_DB_PASSWORD}@postgres:5432/recruitment
+      MASTER_ADDRESS: amqp://linuxck:${JOB_RABBIT_PASSWORD:?set JOB_RABBIT_PASSWORD}@rabbitmq:5672/%2F
+      AI_MODE: ${AI_MODE:-local}
+      AI_API_BASE_URL: ${AI_API_BASE_URL:-https://openrouter.ai/api/v1}
+      AI_API_MODEL: ${AI_API_MODEL:-openai/gpt-4.1-nano}
+      AI_API_PROTOCOL: ${AI_API_PROTOCOL:-chat}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_LOCAL_URL: ${AI_LOCAL_URL:-http://ollama:11434}
+      AI_LOCAL_MODEL: ${AI_LOCAL_MODEL:-qwen3-embedding:0.6b}
+      TELEGRAM_ENABLED: ${TELEGRAM_ENABLED:-false}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+    depends_on:
+      postgres: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+    restart: unless-stopped
+  ollama:
+    image: ollama/ollama:latest
+    profiles: [local]
+    healthcheck:
+      test: [CMD, ollama, list]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+    environment:
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+    volumes:
+      - ollama-data:/root/.ollama
+    restart: unless-stopped
+volumes:
+  ollama-data:
+  postgres-data:
+  rabbit-data:

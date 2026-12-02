@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LinuxCK | Giám sát tuyển dụng</title>
+<link rel="stylesheet" href="/admin.css">
+<script defer src="/admin.js"></script>
+</head>
+<body>
+<header class="top"><div class="wrap top-inner"><div class="brand"><span class="brand-mark" aria-hidden="true"></span><b>LinuxCK</b><span>Vận hành tuyển dụng</span></div><span id="clock">Đang kết nối…</span></div></header>
+<main class="wrap">
+  <div class="intro">
+    <div><h1>Giám sát hệ thống</h1><p>Theo dõi thu thập tin, phân loại AI và gửi thông báo Telegram.</p></div>
+    <button id="refresh" type="button">Làm mới</button>
+  </div>
+  <p class="notice" id="notice" role="status" hidden></p>
+  <dl class="totals" id="totals">
+    <div><dt>Tin đã lưu</dt><dd id="jobs">—</dd></div>
+    <div><dt>Tin chờ phân loại</dt><dd id="waiting">—</dd></div>
+    <div><dt>Telegram đã gửi</dt><dd id="telegram_sent">—</dd></div>
+    <div><dt>Telegram cần kiểm tra</dt><dd id="telegram_failed">—</dd></div>
+  </dl>
+  <section aria-labelledby="nodes-heading">
+    <div class="section-title"><h2 id="nodes-heading">Cụm 4 máy</h2><span id="online-count">Đang nhận tín hiệu</span></div>
+    <div id="nodes" class="nodes" aria-busy="true"></div>
+    <p class="hint">Thời gian tính theo tiến trình chính trên mỗi máy. Tổng đã ghi nhận được cộng từ khi bật giám sát và dựa trên tín hiệu máy 1 nhận được.</p>
+  </section>
+  <section class="incidents" aria-labelledby="sessions-heading">
+    <h2 id="sessions-heading">Phiên chạy và tổng thời gian</h2>
+    <form id="sessions-form" class="history-controls">
+      <label>Máy <select name="node"><option value="server-1">Máy 1</option><option value="worker-2">Máy 2</option><option value="worker-3">Máy 3</option><option value="worker-4">Máy 4</option></select></label>
+      <button type="submit">Xem phiên</button>
+    </form>
+    <dl class="session-total"><dt>Tổng thời gian đã ghi nhận</dt><dd id="sessions-total">—</dd></dl>
+    <p class="hint">Tính theo tín hiệu của tiến trình chính. Khi mất tín hiệu, mốc kết thúc hiển thị lần cuối máy báo về. Phiên có nhãn “một phần” bắt đầu trước khi lưu lịch sử.</p>
+    <div class="history-table">
+      <table aria-label="Lịch sử phiên chạy">
+        <thead><tr><th scope="col">Bắt đầu</th><th scope="col">Kết thúc / tín hiệu cuối</th><th scope="col">Thời gian ghi nhận</th></tr></thead>
+        <tbody id="sessions-rows"></tbody>
+      </table>
+    </div>
+    <div class="history-controls">
+      <button type="button" id="sessions-prev" disabled>Phiên mới hơn</button>
+      <button type="button" id="sessions-next" disabled>Phiên cũ hơn</button>
+      <p class="hint" id="sessions-note" role="status"></p>
+    </div>
+  </section>
+  <section class="incidents" aria-labelledby="history-heading">
+    <h2 id="history-heading">Nhật ký công việc</h2>
+    <div class="history-controls" role="group" aria-label="Chế độ thống kê">
+      <button type="button" id="show-activity" aria-pressed="true" aria-controls="activity-panel">Lượt xử lý</button>
+      <button type="button" id="show-stored" aria-pressed="false" aria-controls="stored-panel">Tin đã thu thập</button>
+    </div>
+    <div id="activity-panel">
+    <form id="history-form" class="history-controls">
+      <label>Máy <select name="node"><option value="server-1">Máy 1</option><option value="worker-2">Máy 2</option><option value="worker-3">Máy 3</option><option value="worker-4">Máy 4</option></select></label>
+      <label>Khoảng thời gian <select name="days"><option value="0" selected>Toàn thời gian</option><option value="1">24 giờ qua</option><option value="7">7 ngày qua</option></select></label>
+      <button type="submit">Xem nhật ký</button>
+    </form>
+    <p class="hint" id="history-state" role="status"></p>
+    <h3 class="history-heading">Tổng thời lượng xử lý theo ngày</h3>
+    <p class="hint">Cộng thời lượng từng lượt đã kết thúc, kể cả các lượt chạy song song. Xem thời gian máy hoạt động ở mục Phiên chạy.</p>
+    <ul id="history-chart" class="history-chart"></ul>
+    <p class="hint">Lưu mới là số tin worker vừa ghi vào hàng đợi cục bộ. Tin máy 1 đã nhận được tính ở mục Tin đã thu thập.</p>
+    <div class="history-table">
+      <table aria-label="Các lượt xử lý gần nhất">
+        <thead><tr><th scope="col">Công việc</th><th scope="col">Bắt đầu</th><th scope="col">Kết thúc</th><th scope="col">Thời lượng</th><th scope="col">Kết quả</th></tr></thead>
+        <tbody id="history-rows"></tbody>
+      </table>
+    </div>
+    </div>
+    <div id="stored-panel" hidden>
+    <h3 class="history-heading">Số tin hệ thống nhận theo ngày</h3>
+    <p class="hint">Thống kê toàn cụm theo giờ máy 1 nhận tin, gồm cả dữ liệu trước khi mở giám sát. Biểu đồ tính toàn thời gian theo giờ Việt Nam.</p>
+    <ul class="history-chart" id="stored-jobs-chart" aria-label="Số tin theo ngày"></ul>
+    <p id="stored-jobs-note" class="hint" role="status">Đang tải lịch sử tin…</p>
+    <div class="history-table">
+      <table aria-label="Các tin tuyển dụng đã lưu">
+        <thead><tr><th scope="col">Tin tuyển dụng</th><th scope="col">Máy 1 nhận lúc</th><th scope="col">Nguồn</th><th scope="col">Máy phân loại</th></tr></thead>
+        <tbody id="stored-jobs-rows"></tbody>
+      </table>
+    </div>
+    <div class="history-controls">
+      <button type="button" id="stored-jobs-prev" disabled>Tin mới hơn</button>
+      <button type="button" id="stored-jobs-next" disabled>Tin cũ hơn</button>
+    </div>
+    </div>
+  </section>
+  <section class="incidents" aria-labelledby="errors-heading">
+    <h2 id="errors-heading">Lỗi gần nhất theo dịch vụ</h2>
+    <ul id="errors"><li>Đang tải nhật ký…</li></ul>
+  </section>
+</main>
+<template id="node-template">
+  <article class="node">
+    <div class="node-head"><div><h3></h3><p data-key="role"></p></div><span class="badge" data-key="state"></span></div>
+    <dl class="activity">
+      <div><dt data-key="primary-label"></dt><dd data-key="primary"></dd></div>
+      <div><dt>Phân loại AI</dt><dd data-key="ai"></dd></div>
+      <div><dt>Tin đã phân loại</dt><dd data-key="classified"></dd></div>
+    </dl>
+    <dl class="uptime">
+      <div><dt>Phiên hiện tại</dt><dd data-key="uptime"></dd></div>
+      <div><dt>Tổng đã ghi nhận</dt><dd data-key="total"></dd></div>
+    </dl>
+    <p class="last" data-key="last"></p>
+  </article>
+</template>
+</body>
+</html>
